@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="noindex">
+<title>Dashboard clip relay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+/*
+  Clip relay for the Back Monitor Dashboard (Wallpaper Engine).
+  The wallpaper is a local file page, so YouTube refuses to embed there (error 153: no referrer).
+  This page has a real https origin, plays the clips the wallpaper sends it, and reports back.
+
+  wallpaper -> relay  { src:'dash-wall',  type:'config', list:[{id,start}], max }   max = seconds per clip, 0 = whole clip
+                      { src:'dash-wall',  type:'pause' | 'resume' | 'next' }
+  relay -> wallpaper  { src:'dash-clips', type:'hello' | 'playing' | 'ended' | 'error' | 'allfailed', id, title, code }
+*/
+(function () {
+  'use strict';
+  var player = null, ready = false, list = [], idx = -1, max = 0, timer = null, fails = 0, cur = null, wantPlay = true;
+  function send(type, extra) {
+    var m = { src: 'dash-clips', type: type };
+    for (var k in extra || {}) m[k] = extra[k];
+    try { parent.postMessage(m, '*'); } catch (e) {}
+  }
+  function pick() {
+    if (list.length < 2) return 0;
+    var i = Math.floor(Math.random() * list.length);
+    if (i === idx) i = (i + 1) % list.length;
+    return i;
+  }
+  function next() {
+    clearTimeout(timer);
+    if (!list.length || !ready) return;
+    idx = pick(); cur = list[idx];
+    player.mute();
+    player.loadVideoById({ videoId: cur.id, startSeconds: cur.start || 0 });
+  }
+  function onState(e) {
+    if (e.data === YT.PlayerState.PLAYING) {
+      player.mute(); fails = 0;
+      var d = player.getVideoData() || {};
+      send('playing', { id: cur && cur.id, title: d.title || '' });
+      clearTimeout(timer);
+      if (max > 0) timer = setTimeout(next, max * 1000);
+    } else if (e.data === YT.PlayerState.ENDED) {
+      send('ended', { id: cur && cur.id });
+      next();
+    }
+  }
+  function onError(e) {
+    send('error', { id: cur && cur.id, code: e.data });
+    if (++fails >= Math.max(list.length, 1) * 2) { send('allfailed', { code: e.data }); return; }
+    clearTimeout(timer); timer = setTimeout(next, 1500);
+  }
+  window.onYouTubeIframeAPIReady = function () {
+    player = new YT.Player('player', {
+      width: '100%', height: '100%',
+      playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3,
+        rel: 0, playsinline: 1, origin: location.origin },
+      events: {
+        onReady: function () { ready = true; player.mute(); send('hello'); if (list.length) next(); },
+        onStateChange: onState, onError: onError
+      }
+    });
+  };
+  window.addEventListener('message', function (e) {
+    var m = e.data;
+    if (!m || m.src !== 'dash-wall') return;
+    if (m.type === 'config') {
+      var l = Array.isArray(m.list) ? m.list.filter(function (x) { return x && /^[\w-]{11}$/.test(x.id); }) : [];
+      max = +m.max || 0;
+      var same = JSON.stringify(l) === JSON.stringify(list);
+      list = l;
+      if (!same) { idx = -1; fails = 0; next(); }
+    } else if (m.type === 'pause' && player && ready) { wantPlay = false; clearTimeout(timer); player.pauseVideo(); }
+    else if (m.type === 'resume' && player && ready) { wantPlay = true; player.playVideo(); }
+    else if (m.type === 'next') next();
+  });
+  send('hello');
+  var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
