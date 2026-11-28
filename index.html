@@ -20,11 +20,11 @@
 
   wallpaper -> relay  { src:'dash-wall',  type:'config', list:[{id,start}], max }   max = seconds per clip, 0 = whole clip
                       { src:'dash-wall',  type:'pause' | 'resume' | 'next' }
-  relay -> wallpaper  { src:'dash-clips', type:'hello' | 'playing' | 'ended' | 'error' | 'allfailed', id, title, code }
+  relay -> wallpaper  { src:'dash-clips', type:'hello' | 'state' | 'playing' | 'ended' | 'error' | 'allfailed', id, title, code }
 */
 (function () {
   'use strict';
-  var player = null, ready = false, list = [], idx = -1, max = 0, timer = null, fails = 0, cur = null, wantPlay = true;
+  var player = null, ready = false, list = [], idx = -1, max = 0, timer = null, nudge = null, fails = 0, cur = null, paused = false;
   function send(type, extra) {
     var m = { src: 'dash-clips', type: type };
     for (var k in extra || {}) m[k] = extra[k];
@@ -42,8 +42,19 @@
     idx = pick(); cur = list[idx];
     player.mute();
     player.loadVideoById({ videoId: cur.id, startSeconds: cur.start || 0 });
+    kick(0);
+  }
+  // Some embedded browsers hold back autoplay; keep asking the player to play until it does.
+  function kick(n) {
+    clearTimeout(nudge);
+    nudge = setTimeout(function () {
+      if (!player || paused) return;
+      var st = player.getPlayerState();
+      if (st !== YT.PlayerState.PLAYING) { player.mute(); player.playVideo(); send('state', { code: st, nudged: n + 1 }); if (n < 10) kick(n + 1); }
+    }, 3000);
   }
   function onState(e) {
+    send('state', { code: e.data });
     if (e.data === YT.PlayerState.PLAYING) {
       player.mute(); fails = 0;
       var d = player.getVideoData() || {};
@@ -80,8 +91,8 @@
       var same = JSON.stringify(l) === JSON.stringify(list);
       list = l;
       if (!same) { idx = -1; fails = 0; next(); }
-    } else if (m.type === 'pause' && player && ready) { wantPlay = false; clearTimeout(timer); player.pauseVideo(); }
-    else if (m.type === 'resume' && player && ready) { wantPlay = true; player.playVideo(); }
+    } else if (m.type === 'pause' && player && ready) { paused = true; clearTimeout(timer); clearTimeout(nudge); player.pauseVideo(); }
+    else if (m.type === 'resume' && player && ready) { paused = false; player.playVideo(); kick(0); }
     else if (m.type === 'next') next();
   });
   send('hello');
